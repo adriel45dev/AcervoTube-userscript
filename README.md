@@ -41,12 +41,15 @@ fica pronto em cerca de 20 segundos. Mantenha a aba aberta até terminar.
    pelo próprio carimbo de tempo, e os duplicados são descartados (MP4 e WebM).
 4. **Junção:** os dois MP4 fragmentados viram um só. O cabeçalho é reescrito com duas faixas e os
    fragmentos são intercalados por tempo, em JavaScript puro, sem recodificar.
+5. **MP4 comum:** o resultado é convertido de MP4 fragmentado (o formato de streaming, sem índice)
+   para um MP4 progressivo, com a tabela de amostras completa e o cabeçalho no início. Assim o
+   arquivo toca e avança sem travar em qualquer player ou editor de vídeo.
 
 O núcleo de reparo e junção (`AcervoCore`) não depende do DOM e pode ser usado no Node:
 
 ```js
 const Core = require('./acervotube.user.js');
-const mp4 = Core.muxMp4(Core.repair(videoBytes), Core.repair(audioBytes));
+const mp4 = Core.flatten(Core.muxMp4(Core.repair(videoBytes), Core.repair(audioBytes)));
 ```
 
 ## Pontos de atenção

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.1.0
+// @version      0.2.0
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -191,6 +191,288 @@ const AcervoCore = (() => {
     return concat([...(v.ftyp ? [v.ftyp] : []), moov, ...list.map((f) => f.bytes)]);
   }
 
+  // ---- MP4 fragmentado → MP4 progressivo ---------------------------------
+  //
+  // O MP4 fragmentado (como o player recebe) não tem índice de amostras nem
+  // duração no cabeçalho. Muitos players e editores tratam esse formato mal:
+  // travam, não deixam avançar ou mostram a duração errada. Aqui as amostras
+  // de todos os fragmentos viram um MP4 comum: tabelas stbl completas, moov no
+  // início (abre rápido) e um único mdat. Nada é recodificado.
+
+  const u16b = (v) => new Uint8Array([(v >>> 8) & 255, v & 255]);
+  const u32arr = (vs) => {
+    const out = new Uint8Array(vs.length * 4);
+    for (let i = 0; i < vs.length; i++) w32(out, i * 4, vs[i] >>> 0);
+    return out;
+  };
+  const u32b = (...vs) => u32arr(vs);
+  const u64b = (v) => u32b(Math.floor(v / 0x100000000), v % 0x100000000);
+  const fullBox = (type, version, flags, parts) => makeBox(type, [u32b(((version & 255) << 24) | flags), ...parts]);
+  const i32 = (b, o) => u32(b, o) | 0;
+
+  /** Lê as amostras de um MP4 fragmentado: { trackId: { samples, chunks } }. */
+  function readSamples(b, top, trex) {
+    const tracks = {};
+    for (let i = 0; i < top.length; i++) {
+      const moof = top[i];
+      if (moof.type !== 'moof') continue;
+      for (const traf of kids(b, moof).filter((k) => k.type === 'traf')) {
+        const tfhd = child(b, traf, 'tfhd');
+        const fl = (b[tfhd.start + 9] << 16) | (b[tfhd.start + 10] << 8) | b[tfhd.start + 11];
+        const id = u32(b, tfhd.start + 12);
+        const d = trex[id] || { dur: 0, size: 0, flags: 0 };
+        let p = tfhd.start + 16;
+        let base = moof.start;
+        if (fl & 0x1) { base = u64(b, p); p += 8; }
+        if (fl & 0x2) p += 4;
+        let defDur = d.dur;
+        let defSize = d.size;
+        let defFlags = d.flags;
+        if (fl & 0x8) { defDur = u32(b, p); p += 4; }
+        if (fl & 0x10) { defSize = u32(b, p); p += 4; }
+        if (fl & 0x20) defFlags = u32(b, p);
+
+        const tfdt = child(b, traf, 'tfdt');
+        const t = (tracks[id] ||= { samples: [], chunks: [], next: null });
+        let dts = tfdt ? (b[tfdt.start + 8] === 1 ? u64(b, tfdt.start + 12) : u32(b, tfdt.start + 12)) : t.next || 0;
+
+        let dataPos = base;
+        for (const trun of kids(b, traf).filter((k) => k.type === 'trun')) {
+          const ver = b[trun.start + 8];
+          const tf = (b[trun.start + 9] << 16) | (b[trun.start + 10] << 8) | b[trun.start + 11];
+          const n = u32(b, trun.start + 12);
+          let q = trun.start + 16;
+          if (tf & 0x1) { dataPos = base + i32(b, q); q += 4; }
+          let firstFlags = null;
+          if (tf & 0x4) { firstFlags = u32(b, q); q += 4; }
+          const chunk = { first: t.samples.length, count: 0 };
+          for (let s = 0; s < n; s++) {
+            let dur = defDur;
+            let size = defSize;
+            let flags = s === 0 && firstFlags !== null ? firstFlags : defFlags;
+            let cts = 0;
+            if (tf & 0x100) { dur = u32(b, q); q += 4; }
+            if (tf & 0x200) { size = u32(b, q); q += 4; }
+            if (tf & 0x400) { flags = u32(b, q); q += 4; }
+            if (tf & 0x800) { cts = ver ? i32(b, q) : u32(b, q); q += 4; }
+            if (dataPos + size > b.length) throw new Error('amostra fora do arquivo');
+            t.samples.push({ off: dataPos, size, dts, dur, cts, sync: !(flags & 0x10000) });
+            dataPos += size;
+            dts += dur;
+            chunk.count++;
+          }
+          if (chunk.count) t.chunks.push(chunk);
+        }
+        t.next = dts;
+      }
+    }
+    return tracks;
+  }
+
+  /** Comprime uma lista em pares [quantidade, valor]. */
+  function runs(values) {
+    const out = [];
+    for (const v of values) {
+      const last = out[out.length - 1];
+      if (last && last[1] === v) last[0]++;
+      else out.push([1, v]);
+    }
+    return out;
+  }
+
+  function buildStbl(stsd, samples, chunks, chunkOffsets, wide) {
+    // Tempo de decodificação: diferença até a próxima amostra (absorve buracos).
+    const deltas = samples.map((s, i) => {
+      const next = samples[i + 1];
+      return next ? Math.max(0, next.dts - s.dts) : s.dur;
+    });
+    const stts = runs(deltas);
+    const parts = [stsd, fullBox('stts', 0, 0, [u32b(stts.length), u32arr(stts.flat())])];
+
+    if (samples.some((s) => s.cts !== 0)) {
+      const ctts = runs(samples.map((s) => s.cts));
+      const neg = samples.some((s) => s.cts < 0);
+      parts.push(fullBox('ctts', neg ? 1 : 0, 0, [u32b(ctts.length), u32arr(ctts.flat())]));
+    }
+    if (samples.some((s) => !s.sync)) {
+      const sync = [];
+      samples.forEach((s, i) => s.sync && sync.push(i + 1));
+      parts.push(fullBox('stss', 0, 0, [u32b(sync.length), u32arr(sync)]));
+    }
+
+    const stsc = [];
+    chunks.forEach((c, i) => {
+      const last = stsc[stsc.length - 1];
+      if (!last || last[1] !== c.count) stsc.push([i + 1, c.count]);
+    });
+    parts.push(fullBox('stsc', 0, 0, [u32b(stsc.length), u32arr(stsc.flatMap(([f, c]) => [f, c, 1]))]));
+
+    const size0 = samples[0].size;
+    const uniform = samples.every((s) => s.size === size0);
+    parts.push(fullBox('stsz', 0, 0, [u32b(uniform ? size0 : 0, samples.length), ...(uniform ? [] : [u32arr(samples.map((s) => s.size))])]));
+
+    parts.push(
+      wide
+        ? fullBox('co64', 0, 0, [u32b(chunkOffsets.length), u32arr(chunkOffsets.flatMap((v) => [Math.floor(v / 0x100000000), v % 0x100000000]))])
+        : fullBox('stco', 0, 0, [u32b(chunkOffsets.length), u32arr(chunkOffsets)]),
+    );
+    return makeBox('stbl', parts);
+  }
+
+  /** Reescreve um campo de duração (32 ou 64 bits, conforme a versão da caixa). */
+  function setDuration(box, v1Offset, v0Offset, value) {
+    const b = box.slice();
+    if (b[8] === 1) {
+      w32(b, v1Offset, Math.floor(value / 0x100000000));
+      w32(b, v1Offset + 4, value % 0x100000000);
+    } else w32(b, v0Offset, Math.min(value, 0xffffffff));
+    return b;
+  }
+
+  /**
+   * Converte um MP4 fragmentado (uma ou mais faixas) num MP4 progressivo.
+   * Se o arquivo não for fragmentado, devolve como está.
+   */
+  function flatten(b) {
+    const top = boxes(b, 0, b.length);
+    const moovBox = top.find((x) => x.type === 'moov');
+    if (!moovBox || !top.some((x) => x.type === 'moof')) return b;
+    const kidsOf = (box) => kids(b, box);
+    const moovKids = kidsOf(moovBox);
+
+    const mvhdBox = moovKids.find((k) => k.type === 'mvhd');
+    const movieScale = u32(b, mvhdBox.start + (b[mvhdBox.start + 8] === 1 ? 28 : 20));
+
+    const trex = {};
+    const mvex = moovKids.find((k) => k.type === 'mvex');
+    if (mvex) {
+      for (const t of kidsOf(mvex).filter((k) => k.type === 'trex')) {
+        trex[u32(b, t.start + 12)] = { dur: u32(b, t.start + 20), size: u32(b, t.start + 24), flags: u32(b, t.start + 28) };
+      }
+    }
+    const tracks = readSamples(b, top, trex);
+
+    // Ordem dos pedaços no mdat: intercalados por tempo, para tocar sem saltos no disco.
+    const traks = moovKids
+      .filter((k) => k.type === 'trak')
+      .map((trak) => {
+        const tkhd = child(b, trak, 'tkhd');
+        const id = u32(b, tkhd.start + 8 + 4 + (b[tkhd.start + 8] === 1 ? 16 : 8));
+        const mdhd = path(b, trak, 'mdia', 'mdhd');
+        const scale = u32(b, mdhd.start + (b[mdhd.start + 8] === 1 ? 28 : 20));
+        return { trak, id, scale, data: tracks[id] };
+      })
+      .filter((t) => t.data && t.data.samples.length);
+    if (!traks.length) throw new Error('MP4 sem amostras');
+
+    const order = [];
+    for (const t of traks) {
+      t.offsets = new Array(t.data.chunks.length).fill(0);
+      t.data.chunks.forEach((c, ci) => order.push({ t, ci, time: t.data.samples[c.first].dts / t.scale }));
+    }
+    order.sort((x, y) => x.time - y.time || x.t.id - y.t.id);
+
+    let payload = 0;
+    for (const o of order) {
+      const c = o.t.data.chunks[o.ci];
+      o.pos = payload;
+      for (let s = c.first; s < c.first + c.count; s++) payload += o.t.data.samples[s].size;
+    }
+
+    const ftyp = makeBox('ftyp', [
+      new Uint8Array([105, 115, 111, 109]), // isom
+      u32b(512),
+      ...['isom', 'iso2', 'avc1', 'mp41'].map((s) => new Uint8Array([...s].map((ch) => ch.charCodeAt(0)))),
+    ]);
+
+    const buildMoov = (wide) => {
+      let movieDur = 0;
+      const trakBoxes = traks.map((t) => {
+        const { samples, chunks } = t.data;
+        const first = samples[0].dts;
+        const last = samples[samples.length - 1];
+        const mediaDur = last.dts + last.dur - first;
+        let minPts = Infinity;
+        for (const s of samples) minPts = Math.min(minPts, s.dts - first + s.cts);
+        const shown = mediaDur - Math.max(0, minPts);
+        const toMovie = (v) => Math.round((v * movieScale) / t.scale);
+        const emptyStart = toMovie(first);
+        const trackDur = emptyStart + toMovie(shown);
+        movieDur = Math.max(movieDur, trackDur);
+
+        // Lista de edição: atraso inicial da faixa e o deslocamento dos B-frames.
+        const edits = [];
+        if (emptyStart > 0) edits.push([emptyStart, -1]);
+        if (minPts !== 0 || edits.length) edits.push([toMovie(shown), Math.max(0, minPts)]);
+        const edts = edits.length
+          ? makeBox('edts', [fullBox('elst', 0, 0, [u32b(edits.length), ...edits.map(([d, m]) => concat([u32b(d, m), u16b(1), u16b(0)]))])])
+          : null;
+
+        const stblOld = path(b, t.trak, 'mdia', 'minf', 'stbl');
+        const stsd = b.subarray(child(b, stblOld, 'stsd').start, child(b, stblOld, 'stsd').end);
+        const stbl = buildStbl(stsd, samples, chunks, t.offsets, wide);
+
+        // map(caixa) → undefined: mantém; [] : remove; [..]: substitui.
+        const rebuild = (box, map) =>
+          makeBox(box.type, kidsOf(box).flatMap((k) => map(k) || [b.subarray(k.start, k.end)]));
+        return rebuild(t.trak, (k) => {
+          if (k.type === 'tkhd') return [setDuration(b.subarray(k.start, k.end), 36, 28, trackDur), ...(edts ? [edts] : [])];
+          if (k.type === 'edts') return [];
+          if (k.type !== 'mdia') return undefined;
+          return [
+            rebuild(k, (m) => {
+              if (m.type === 'mdhd') return [setDuration(b.subarray(m.start, m.end), 32, 24, mediaDur)];
+              if (m.type !== 'minf') return undefined;
+              return [rebuild(m, (x) => (x.type === 'stbl' ? [stbl] : undefined))];
+            }),
+          ];
+        });
+      });
+      const mvhd = setDuration(b.subarray(mvhdBox.start, mvhdBox.end), 32, 24, movieDur);
+      const others = moovKids
+        .filter((k) => !['mvhd', 'trak', 'mvex'].includes(k.type))
+        .map((k) => b.subarray(k.start, k.end));
+      return makeBox('moov', [mvhd, ...trakBoxes, ...others]);
+    };
+
+    // O tamanho do moov não depende dos valores dos offsets, só do tipo (stco/co64).
+    let wide = false;
+    let moov = buildMoov(false);
+    let mdatHeader = 8;
+    if (ftyp.length + moov.length + 16 + payload > 0xffffffff) {
+      wide = true;
+      mdatHeader = 16;
+      moov = buildMoov(true);
+    }
+    if (payload + 8 > 0xffffffff) mdatHeader = 16;
+    const dataStart = ftyp.length + moov.length + mdatHeader;
+    for (const o of order) o.t.offsets[o.ci] = dataStart + o.pos;
+    moov = buildMoov(wide);
+
+    const out = new Uint8Array(dataStart + payload);
+    out.set(ftyp, 0);
+    out.set(moov, ftyp.length);
+    let h = ftyp.length + moov.length;
+    if (mdatHeader === 16) {
+      w32(out, h, 1);
+      out.set([109, 100, 97, 116], h + 4);
+      out.set(u64b(payload + 16), h + 8);
+    } else {
+      w32(out, h, payload + 8);
+      out.set([109, 100, 97, 116], h + 4);
+    }
+    h = dataStart;
+    for (const o of order) {
+      const c = o.t.data.chunks[o.ci];
+      for (let s = c.first; s < c.first + c.count; s++) {
+        const smp = o.t.data.samples[s];
+        out.set(b.subarray(smp.off, smp.off + smp.size), h);
+        h += smp.size;
+      }
+    }
+    return out;
+  }
+
   // ---- WebM (EBML) -------------------------------------------------------
 
   const ID = { EBML: 0x1a45dfa3, SEGMENT: 0x18538067, CLUSTER: 0x1f43b675, TIMECODE: 0xe7, SEEKHEAD: 0x114d9b74, CUES: 0x1c53bb6b, VOID: 0xec, TRACKS: 0x1654ae6b };
@@ -273,7 +555,7 @@ const AcervoCore = (() => {
     throw new Error('formato de mídia desconhecido');
   }
 
-  return { concat, repair, repairMp4, repairWebm, muxMp4, isMp4, isWebm };
+  return { concat, repair, repairMp4, repairWebm, muxMp4, flatten, isMp4, isWebm };
 })();
 
 if (typeof window === 'undefined') {
@@ -567,14 +849,15 @@ function acervoTubeMain(Core) {
     const audioBytes = Core.repair(Core.concat(audio.chunks));
 
     if (!needVideo) {
-      saveBlob(audioBytes, audio.mime.split(';')[0], `${base}.${extFor(audio.mime, 'audio')}`);
+      const out = Core.isMp4(audioBytes) ? Core.flatten(audioBytes) : audioBytes;
+      saveBlob(out, audio.mime.split(';')[0], `${base}.${extFor(audio.mime, 'audio')}`);
       return `${base}.${extFor(audio.mime, 'audio')}`;
     }
     const vt = r.tracks.video;
     if (!vt || !vt.bytes) throw new Error('Nenhum vídeo foi capturado.');
     const videoBytes = Core.repair(Core.concat(vt.chunks));
     if (Core.isMp4(videoBytes) && Core.isMp4(audioBytes)) {
-      saveBlob(Core.muxMp4(videoBytes, audioBytes), 'video/mp4', `${base}.mp4`);
+      saveBlob(Core.flatten(Core.muxMp4(videoBytes, audioBytes)), 'video/mp4', `${base}.mp4`);
       return `${base}.mp4`;
     }
     // Codecs que não cabem juntos em MP4 sem FFmpeg: dois arquivos.
