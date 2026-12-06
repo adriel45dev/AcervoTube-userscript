@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.2.4
+// @version      0.3.0
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
 // @downloadURL  https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.user.js
 // @updateURL    https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.user.js
 // @match        https://www.youtube.com/*
+// @match        https://m.youtube.com/*
 // @run-at       document-start
 // @grant        none
 // @noframes
@@ -21,6 +22,10 @@
  * intercepta essa chamada e guarda os pedaços. Ao pedir "Salvar", o vídeo é
  * recarregado do início, tocado a 16x sem som, e os pedaços são reorganizados
  * por tempo e juntos num único MP4, tudo dentro do navegador.
+ *
+ * No celular (m.youtube.com) a interface é outra, feita para toque, e o arquivo
+ * pronto aparece como um botão "Baixar": o Firefox para Android não inicia
+ * downloads sem um toque do usuário.
  *
  * Para dar para juntar sem FFmpeg, o script esconde do player os codecs que não
  * cabem em MP4 (VP9 e Opus). Assim vídeo e áudio chegam como MP4 fragmentado.
@@ -585,6 +590,7 @@ function acervoTubeMain(Core) {
     highres: '4320p', hd2880: '2880p', hd2160: '2160p', hd1440: '1440p', hd1080: '1080p', hd720: '720p',
     large: '480p', medium: '360p', small: '240p', tiny: '144p',
   };
+  const MOBILE = location.hostname === 'm.youtube.com';
   const STALL_MS = 45000;
   const MAX_RESTARTS = 3;
 
@@ -730,31 +736,33 @@ function acervoTubeMain(Core) {
   }
 
   /**
-   * Arquivos da última gravação. O download automático (a.click() sem toque do
-   * usuário) é ignorado em navegadores de celular, então a interface também
-   * mostra um link para tocar. As URLs só são liberadas na gravação seguinte.
+   * Arquivos da última gravação. No computador o download começa sozinho; no
+   * celular (e quando o navegador bloqueia o automático) a interface mostra um
+   * botão para tocar. Os Blobs só são liberados na gravação seguinte.
    */
   let savedFiles = [];
 
   function saveBlob(bytes, mime, filename) {
-    const blob = new Blob([bytes], { type: mime });
-    const url = URL.createObjectURL(blob);
-    // Cópia marcada como binária: o navegador baixa em vez de abrir o player.
-    const dlUrl = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
-    savedFiles.push({ blob, mime, url, dlUrl, filename });
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    const f = { blob: new Blob([bytes], { type: mime }), mime, filename, url: null };
+    savedFiles.push(f);
+    if (!MOBILE) {
+      const a = document.createElement('a');
+      a.href = blobUrl(f);
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  }
+
+  /** URL marcada como binária, para o navegador baixar em vez de abrir o player. */
+  function blobUrl(f) {
+    if (!f.url) f.url = URL.createObjectURL(new Blob([f.blob], { type: 'application/octet-stream' }));
+    return f.url;
   }
 
   function clearSaved() {
-    for (const f of savedFiles) {
-      URL.revokeObjectURL(f.url);
-      URL.revokeObjectURL(f.dlUrl);
-    }
+    for (const f of savedFiles) if (f.url) URL.revokeObjectURL(f.url);
     savedFiles = [];
   }
 
@@ -1039,7 +1047,7 @@ Se o download não começou, use os botões abaixo.`, 'ok');
      * mostrar o arquivo em vez de baixar, esta página continua aqui.
      */
     function fileActions(f) {
-      const out = [h('a', { href: f.dlUrl, download: f.filename, target: '_blank', rel: 'noopener' }, `Baixar ${f.filename}`)];
+      const out = [h('a', { href: blobUrl(f), download: f.filename, target: '_blank', rel: 'noopener' }, `Baixar ${f.filename}`)];
       let file = null;
       try {
         file = new File([f.blob], f.filename, { type: f.mime });
@@ -1080,6 +1088,233 @@ Se o download não começou, use os botões abaixo.`, 'ok');
     return { refresh };
   }
 
+  // -------------------------------------------------------------------------
+  // 5) Interface para celular (m.youtube.com): painel que sobe da base, botões
+  // grandes e um botão "Baixar" por arquivo pronto.
+
+  const CSS_MOBILE = `
+    :host { all: initial; }
+    * { box-sizing: border-box; font-family: "Roboto", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+    .hidden { display: none !important; }
+    .fab { position: fixed; right: 16px; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); z-index: 2147483000;
+      min-width: 56px; height: 56px; padding: 0 16px; border: 0; border-radius: 28px; background: #ff4d4d; color: #fff;
+      display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 15px; font-weight: 700;
+      box-shadow: 0 6px 20px rgba(0,0,0,.4); touch-action: manipulation; }
+    .fab svg { width: 26px; height: 26px; fill: #fff; flex: none; }
+    .fab:active { transform: scale(.96); }
+    .backdrop { position: fixed; inset: 0; z-index: 2147483001; background: rgba(0,0,0,.55); }
+    .panel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2147483002; max-height: 88vh; overflow-y: auto;
+      overscroll-behavior: contain; background: #14161c; color: #e8e9ed; border-radius: 20px 20px 0 0;
+      padding: 6px 16px calc(18px + env(safe-area-inset-bottom, 0px)); font-size: 15px; box-shadow: 0 -10px 30px rgba(0,0,0,.5); }
+    @media (min-width: 640px) {
+      .panel { left: auto; right: 16px; bottom: 16px; width: 400px; border-radius: 18px; }
+    }
+    .grip { width: 40px; height: 4px; border-radius: 2px; background: #3a3f4b; margin: 6px auto 8px; }
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    h3 { margin: 0; font-size: 18px; } h3 b { color: #ff4d4d; }
+    .close { flex: none; width: 44px; height: 44px; border: 0; border-radius: 22px; background: transparent; color: #8b90a0;
+      font-size: 26px; line-height: 1; }
+    .title { color: #b6bac6; margin: 4px 0 6px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical; overflow: hidden; }
+    label { display: block; color: #8b90a0; font-size: 13px; margin: 14px 0 6px; }
+    select { width: 100%; min-height: 48px; background: #1d2028; color: #e8e9ed; border: 1px solid #2a2e38;
+      border-radius: 12px; padding: 0 12px; font-size: 15px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+    .row .wide { grid-column: 1 / -1; }
+    button.act, .files a { display: flex; align-items: center; justify-content: center; min-height: 50px; border: 0;
+      border-radius: 14px; padding: 0 14px; font-size: 15px; font-weight: 700; color: #fff; background: #ff4d4d;
+      text-decoration: none; text-align: center; touch-action: manipulation; overflow-wrap: anywhere; }
+    .files a { padding: 12px 14px; line-height: 1.3; }
+    button.act.sec { background: #2a2e38; }
+    button.act.ok, .files a.ok { background: #1f7a52; }
+    button.act:disabled { opacity: .5; }
+    .bar { height: 6px; background: #2a2e38; border-radius: 4px; overflow: hidden; margin-top: 18px; }
+    .bar i { display: block; height: 100%; width: 0; background: #ff4d4d; transition: width .3s; }
+    .status { margin: 10px 0 0; color: #8b90a0; min-height: 20px; white-space: pre-wrap; word-break: break-word; line-height: 1.4; }
+    .status.err { color: #ff6b6b; } .status.ok { color: #3ecf8e; }
+    .files { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .note { color: #6b7080; font-size: 12px; margin: 14px 0 0; line-height: 1.45; }
+  `;
+
+  function buildMobileUi() {
+    const host = h('div', { id: 'acervotube-root' });
+    const root = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = CSS_MOBILE;
+
+    const fabLabel = h('span', { class: 'hidden' });
+    const fab = h('button', { class: 'fab', 'aria-label': 'AcervoTube: salvar este vídeo' }, svgDownload(), fabLabel);
+    const backdrop = h('div', { class: 'backdrop hidden' });
+    const modeSel = h('select', {}, ...Object.entries(MODES).map(([k, m]) => h('option', { value: k, selected: k === mode }, m.label)));
+    const qualitySel = h('select');
+    const btnVideo = h('button', { class: 'act' }, 'Salvar vídeo');
+    const btnAudio = h('button', { class: 'act sec' }, 'Só o áudio');
+    const btnCancel = h('button', { class: 'act sec wide hidden' }, 'Cancelar');
+    const btnClose = h('button', { class: 'close', 'aria-label': 'Fechar' }, '×');
+    const barFill = h('i');
+    const status = h('p', { class: 'status' });
+    const title = h('p', { class: 'title' });
+    const files = h('div', { class: 'files hidden' });
+    const panel = h(
+      'div',
+      { class: 'panel hidden', role: 'dialog', 'aria-label': 'AcervoTube' },
+      h('div', { class: 'grip' }),
+      h('div', { class: 'head' }, h('h3', {}, 'Acervo', h('b', {}, 'Tube')), btnClose),
+      title,
+      h('label', {}, 'Formato'),
+      modeSel,
+      h('label', {}, 'Qualidade'),
+      qualitySel,
+      h('div', { class: 'row' }, btnVideo, btnAudio, btnCancel),
+      h('div', { class: 'bar' }, barFill),
+      status,
+      files,
+      h(
+        'p',
+        { class: 'note' },
+        'O vídeo toca do início a 16x, sem som, enquanto é gravado. Deixe a tela ligada e o navegador aberto até terminar. ' +
+          'O arquivo é montado na memória do aparelho: prefira vídeos curtos ou qualidades menores.'
+      )
+    );
+    root.append(style, backdrop, panel, fab);
+    document.documentElement.appendChild(host);
+
+    let busy = false;
+    let progressPct = 0;
+    const isOpen = () => !panel.classList.contains('hidden');
+    const setStatus = (text, cls = '') => {
+      status.textContent = text;
+      status.className = `status ${cls}`;
+    };
+    const updateFab = () => {
+      fabLabel.textContent = `${progressPct}%`;
+      fabLabel.classList.toggle('hidden', !busy);
+    };
+    const setBusy = (b) => {
+      busy = b;
+      btnVideo.disabled = b;
+      btnAudio.disabled = b;
+      modeSel.disabled = b;
+      qualitySel.disabled = b;
+      btnCancel.classList.toggle('hidden', !b);
+      updateFab();
+    };
+
+    const refresh = () => {
+      const p = player();
+      title.textContent = p && p.getVideoData ? originalTitle(p) : '—';
+      const d = p && p.getVideoData && p.getVideoData();
+      shownId = (d && d.video_id) || null;
+      if (busy) return;
+      const levels = (p && p.getAvailableQualityLevels && p.getAvailableQualityLevels()) || [];
+      const current = qualitySel.value;
+      const opts = levels.filter((l) => QUALITY_NAMES[l]);
+      qualitySel.replaceChildren(...opts.map((l) => h('option', { value: l }, QUALITY_NAMES[l])));
+      if (opts.includes(current)) qualitySel.value = current;
+      else if (opts.includes('hd720')) qualitySel.value = 'hd720'; // padrão mais leve para o celular
+      else if (opts.length) qualitySel.value = opts[0];
+    };
+
+    const open = () => {
+      panel.classList.remove('hidden');
+      backdrop.classList.remove('hidden');
+      fab.classList.add('hidden');
+      refresh();
+    };
+    const close = () => {
+      panel.classList.add('hidden');
+      backdrop.classList.add('hidden');
+      sync();
+    };
+    fab.addEventListener('click', open);
+    btnClose.addEventListener('click', close);
+    backdrop.addEventListener('click', close);
+
+    modeSel.addEventListener('change', () => {
+      localStorage.setItem(MODE_KEY, modeSel.value);
+      setStatus('Recarregando a página para aplicar o formato…');
+      location.reload();
+    });
+
+    /**
+     * Botão de um arquivo pronto. Abre em outra aba: assim o navegador pergunta
+     * onde salvar e esta página, com o painel, continua aberta.
+     */
+    const downloadButton = (f) =>
+      h('a', { class: 'ok', href: blobUrl(f), download: f.filename, target: '_blank', rel: 'noopener' }, `Baixar ${f.filename}`);
+
+    let wakeLock = null;
+    const keepAwake = async (on) => {
+      try {
+        if (on && navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen');
+        else if (!on && wakeLock) {
+          await wakeLock.release();
+          wakeLock = null;
+        }
+      } catch (e) {
+        /* sem Wake Lock: segue sem manter a tela ligada */
+      }
+    };
+
+    const run = async (kind) => {
+      if (!qualitySel.value && kind === 'video') refresh();
+      setBusy(true);
+      clearSaved();
+      files.replaceChildren();
+      files.classList.add('hidden');
+      barFill.style.width = '0%';
+      progressPct = 0;
+      setStatus('Recarregando o vídeo do início…');
+      keepAwake(true);
+      try {
+        await save(kind, qualitySel.value || 'hd720', {
+          progress: (ratio, bytes, q) => {
+            progressPct = Math.round(ratio * 100);
+            barFill.style.width = `${progressPct}%`;
+            updateFab();
+            setStatus(`Gravando ${progressPct}% · ${(bytes / 1048576).toFixed(1)} MB${q && kind === 'video' ? ` · ${QUALITY_NAMES[q] || q}` : ''}`);
+          },
+          status: (t) => setStatus(t),
+        });
+        barFill.style.width = '100%';
+        files.replaceChildren(...savedFiles.map(downloadButton));
+        files.classList.remove('hidden');
+        if (!isOpen()) open();
+        setStatus(savedFiles.length > 1 ? `Pronto: toque nos botões abaixo para salvar os ${savedFiles.length} arquivos.` : 'Pronto: toque em Baixar para salvar.', 'ok');
+      } catch (e) {
+        setStatus(e.canceled ? 'Cancelado.' : `Erro: ${e.message}`, e.canceled ? '' : 'err');
+        if (!e.canceled && !isOpen()) open();
+      } finally {
+        setBusy(false);
+        keepAwake(false);
+      }
+    };
+    btnVideo.addEventListener('click', () => run('video'));
+    btnAudio.addEventListener('click', () => run('audio'));
+    btnCancel.addEventListener('click', () => rec && rec.cancel && rec.cancel());
+
+    const visible = () => /^\/(watch|shorts\/)/.test(location.pathname) && !document.fullscreenElement;
+    // Só recarrega a lista de qualidades quando o vídeo muda: refazê-la a cada
+    // ciclo fecharia o seletor nativo do celular enquanto o usuário escolhe.
+    let shownId = null;
+    function sync() {
+      const on = visible() || busy;
+      host.style.display = on ? '' : 'none';
+      fab.classList.toggle('hidden', isOpen());
+      const p = player();
+      const d = p && p.getVideoData && p.getVideoData();
+      const id = d && d.video_id;
+      if (on && isOpen() && id !== shownId) refresh();
+      shownId = id || null;
+    }
+    window.addEventListener('state-navigateend', sync);
+    window.addEventListener('yt-navigate-finish', sync);
+    document.addEventListener('fullscreenchange', sync);
+    setInterval(sync, 2000);
+    sync();
+    return { refresh };
+  }
+
   function svgDownload() {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
@@ -1091,7 +1326,7 @@ Se o download não começou, use os botões abaixo.`, 'ok');
   }
 
   const start = () => {
-    if (!ui && document.body) ui = buildUi();
+    if (!ui && document.body) ui = MOBILE ? buildMobileUi() : buildUi();
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();

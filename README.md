@@ -17,11 +17,11 @@ no seu navegador a partir dos dados que o próprio player do YouTube recebe.
 
 ### No celular (m.youtube.com)
 
-Há um script separado para o site móvel, com painel adaptado para toque:
-[acervotube.mobile.user.js](https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.mobile.user.js).
+O mesmo script funciona no site móvel e mostra lá uma interface feita para toque.
 
 1. No Firefox para Android, instale o [Tampermonkey](https://addons.mozilla.org/android/addon/tampermonkey/).
-2. Abra o script mobile acima e confirme a instalação.
+2. Abra o [script bruto](https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.user.js)
+   e confirme a instalação.
 3. Abra um vídeo em m.youtube.com e toque no botão vermelho, acima da barra inferior.
 4. Quando a gravação terminar, toque em **Baixar** e escolha onde salvar.
 
