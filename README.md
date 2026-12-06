@@ -15,6 +15,22 @@ no seu navegador a partir dos dados que o próprio player do YouTube recebe.
    e confirme a instalação. O Tampermonkey passa a buscar atualizações neste repositório.
 3. Abra um vídeo no YouTube e clique no botão **Salvar**, no canto inferior direito.
 
+### No celular (m.youtube.com)
+
+Há um script separado para o site móvel, com painel adaptado para toque:
+[acervotube.mobile.user.js](https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.mobile.user.js).
+
+1. No Firefox para Android, instale o [Tampermonkey](https://addons.mozilla.org/android/addon/tampermonkey/)
+   (versão 5.4 ou mais nova).
+2. Abra o script mobile acima e confirme a instalação. Ele pede a permissão `GM_download`:
+   o Firefox para Android não baixa de forma confiável os links `blob:` que a página cria,
+   então o arquivo é entregue ao Tampermonkey, que salva em Downloads.
+3. Abra um vídeo em m.youtube.com e toque no botão vermelho, acima da barra inferior.
+
+Se o download automático falhar, o painel mostra outras opções para cada arquivo: baixar de novo,
+compartilhar (quando o aparelho permite) ou abrir em outra aba. A qualidade padrão no celular é
+720p, para poupar memória.
+
 ## Uso
 
 No painel, escolha o formato e a qualidade e clique em **Salvar vídeo** ou **Só o áudio**.
