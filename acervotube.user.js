@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.2.2
+// @version      0.2.3
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -738,8 +738,11 @@ function acervoTubeMain(Core) {
   let savedFiles = [];
 
   function saveBlob(bytes, mime, filename) {
-    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    savedFiles.push({ url, filename });
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    // Cópia marcada como binária: o navegador baixa em vez de abrir o player.
+    const dlUrl = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+    savedFiles.push({ blob, mime, url, dlUrl, filename });
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
@@ -749,7 +752,10 @@ function acervoTubeMain(Core) {
   }
 
   function clearSaved() {
-    for (const f of savedFiles) URL.revokeObjectURL(f.url);
+    for (const f of savedFiles) {
+      URL.revokeObjectURL(f.url);
+      URL.revokeObjectURL(f.dlUrl);
+    }
     savedFiles = [];
   }
 
@@ -921,6 +927,7 @@ function acervoTubeMain(Core) {
     .files { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
     .files a { display: block; text-align: center; text-decoration: none; border-radius: 9px; padding: 9px 10px; font-size: 13px;
       font-weight: 600; color: #fff; background: #1f7a52; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .files button.act { flex: none; width: 100%; }
     .note { color: #6b7080; font-size: 11px; margin: 10px 0 0; line-height: 1.4; }
   `;
 
@@ -1019,8 +1026,8 @@ function acervoTubeMain(Core) {
         });
         barFill.style.width = '100%';
         setStatus(`Pronto: ${name}
-Se o download não começou, toque abaixo.`, 'ok');
-        files.replaceChildren(...savedFiles.map((f) => h('a', { href: f.url, download: f.filename }, `Baixar ${f.filename}`)));
+Se o download não começou, use os botões abaixo.`, 'ok');
+        files.replaceChildren(...savedFiles.flatMap(fileActions));
         files.classList.toggle('hidden', !savedFiles.length);
       } catch (e) {
         setStatus(e.canceled ? 'Cancelado.' : `Erro: ${e.message}`, e.canceled ? '' : 'err');
@@ -1028,6 +1035,36 @@ Se o download não começou, toque abaixo.`, 'ok');
         setBusy(false);
       }
     };
+    /**
+     * Botões de um arquivo pronto. O link abre em outra aba: se o navegador
+     * mostrar o arquivo em vez de baixar, esta página continua aqui.
+     */
+    function fileActions(f) {
+      const out = [h('a', { href: f.dlUrl, download: f.filename, target: '_blank', rel: 'noopener' }, `Baixar ${f.filename}`)];
+      let file = null;
+      try {
+        file = new File([f.blob], f.filename, { type: f.mime });
+      } catch (e) {
+        /* File indisponível */
+      }
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        out.push(
+          h(
+            'button',
+            {
+              class: 'act sec',
+              onclick: () =>
+                navigator.share({ files: [file], title: f.filename }).catch((e) => {
+                  if (e && e.name !== 'AbortError') setStatus(`Erro ao compartilhar: ${e.message}`, 'err');
+                }),
+            },
+            'Compartilhar / salvar no aparelho'
+          )
+        );
+      }
+      return out;
+    }
+
     btnVideo.addEventListener('click', () => run('video'));
     btnAudio.addEventListener('click', () => run('audio'));
     btnCancel.addEventListener('click', () => rec && rec.cancel && rec.cancel());
