@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.2.0
+// @version      0.2.1
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
 // @downloadURL  https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.user.js
 // @updateURL    https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.user.js
 // @match        https://www.youtube.com/*
+// @match        https://m.youtube.com/*
 // @run-at       document-start
 // @grant        none
 // @noframes
@@ -1015,6 +1016,7 @@ function acervoTubeMain(Core) {
       if (on && !panel.classList.contains('hidden')) refresh();
     };
     window.addEventListener('yt-navigate-finish', sync);
+    window.addEventListener('state-navigateend', sync); // m.youtube.com
     setInterval(sync, 2000);
     sync();
     return { refresh };
