@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.2.1
+// @version      0.2.2
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -730,15 +730,27 @@ function acervoTubeMain(Core) {
     return String(name || 'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 150) || 'video';
   }
 
+  /**
+   * Arquivos da última gravação. O download automático (a.click() sem toque do
+   * usuário) é ignorado em navegadores de celular, então a interface também
+   * mostra um link para tocar. As URLs só são liberadas na gravação seguinte.
+   */
+  let savedFiles = [];
+
   function saveBlob(bytes, mime, filename) {
     const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    savedFiles.push({ url, filename });
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  }
+
+  function clearSaved() {
+    for (const f of savedFiles) URL.revokeObjectURL(f.url);
+    savedFiles = [];
   }
 
   const extFor = (mime, kind) => (/webm/.test(mime) ? 'webm' : kind === 'audio' ? 'm4a' : 'mp4');
@@ -906,6 +918,9 @@ function acervoTubeMain(Core) {
     .bar i { display: block; height: 100%; width: 0; background: #ff4d4d; transition: width .3s; }
     .status { margin: 8px 0 0; color: #8b90a0; min-height: 18px; white-space: pre-wrap; }
     .status.err { color: #ff6b6b; } .status.ok { color: #3ecf8e; }
+    .files { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .files a { display: block; text-align: center; text-decoration: none; border-radius: 9px; padding: 9px 10px; font-size: 13px;
+      font-weight: 600; color: #fff; background: #1f7a52; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .note { color: #6b7080; font-size: 11px; margin: 10px 0 0; line-height: 1.4; }
   `;
 
@@ -930,6 +945,7 @@ function acervoTubeMain(Core) {
     const btnCancel = h('button', { class: 'act sec hidden' }, 'Cancelar');
     const barFill = h('i');
     const status = h('p', { class: 'status' });
+    const files = h('div', { class: 'files hidden' });
     const title = h('p', { class: 'title' });
     const panel = h(
       'div',
@@ -943,6 +959,7 @@ function acervoTubeMain(Core) {
       h('div', { class: 'row' }, btnVideo, btnAudio, btnCancel),
       h('div', { class: 'bar' }, barFill),
       status,
+      files,
       h('p', { class: 'note' }, 'O vídeo toca do início a 16x, sem som, enquanto é gravado. Mantenha esta aba aberta até terminar.')
     );
     root.append(style, panel, fab);
@@ -987,6 +1004,9 @@ function acervoTubeMain(Core) {
     const run = async (kind) => {
       if (!qualitySel.value && kind === 'video') refresh();
       setBusy(true);
+      clearSaved();
+      files.replaceChildren();
+      files.classList.add('hidden');
       barFill.style.width = '0%';
       setStatus('Recarregando o vídeo do início…');
       try {
@@ -998,7 +1018,10 @@ function acervoTubeMain(Core) {
           status: (t) => setStatus(t),
         });
         barFill.style.width = '100%';
-        setStatus(`Pronto: ${name}`, 'ok');
+        setStatus(`Pronto: ${name}
+Se o download não começou, toque abaixo.`, 'ok');
+        files.replaceChildren(...savedFiles.map((f) => h('a', { href: f.url, download: f.filename }, `Baixar ${f.filename}`)));
+        files.classList.toggle('hidden', !savedFiles.length);
       } catch (e) {
         setStatus(e.canceled ? 'Cancelado.' : `Erro: ${e.message}`, e.canceled ? '' : 'err');
       } finally {
