@@ -20,16 +20,13 @@ no seu navegador a partir dos dados que o próprio player do YouTube recebe.
 Há um script separado para o site móvel, com painel adaptado para toque:
 [acervotube.mobile.user.js](https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.mobile.user.js).
 
-1. No Firefox para Android, instale o [Tampermonkey](https://addons.mozilla.org/android/addon/tampermonkey/)
-   (versão 5.4 ou mais nova).
-2. Abra o script mobile acima e confirme a instalação. Ele pede a permissão `GM_download`:
-   o Firefox para Android não baixa de forma confiável os links `blob:` que a página cria,
-   então o arquivo é entregue ao Tampermonkey, que salva em Downloads.
+1. No Firefox para Android, instale o [Tampermonkey](https://addons.mozilla.org/android/addon/tampermonkey/).
+2. Abra o script mobile acima e confirme a instalação.
 3. Abra um vídeo em m.youtube.com e toque no botão vermelho, acima da barra inferior.
+4. Quando a gravação terminar, toque em **Baixar** e escolha onde salvar.
 
-Se o download automático falhar, o painel mostra outras opções para cada arquivo: baixar de novo,
-compartilhar (quando o aparelho permite) ou abrir em outra aba. A qualidade padrão no celular é
-720p, para poupar memória.
+O celular não inicia downloads sozinho, sem um toque, por isso o arquivo pronto aparece como um
+botão. A qualidade padrão no celular é 720p, para poupar memória.
 
 ## Uso
 

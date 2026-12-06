@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube Mobile — salvar vídeos do YouTube no celular
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript/mobile
-// @version      0.1.0
+// @version      0.2.0
 // @description  Versão para celular (m.youtube.com): salva vídeos e áudios gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -9,9 +9,7 @@
 // @updateURL    https://raw.githubusercontent.com/adriel45dev/AcervoTube-userscript/main/acervotube.mobile.user.js
 // @match        https://m.youtube.com/*
 // @run-at       document-start
-// @grant        GM_download
-// @grant        unsafeWindow
-// @sandbox      raw
+// @grant        none
 // @noframes
 // ==/UserScript==
 
@@ -24,10 +22,9 @@
  * recarregado do início, tocado a 16x sem som, e os pedaços são reorganizados
  * por tempo e juntos num único MP4, tudo dentro do navegador.
  *
- * Versão para celular: o download usa GM_download do Tampermonkey, porque o
- * Firefox para Android não baixa links blob: de forma confiável. Por isso o
- * script pede permissões (@grant) e roda no contexto da página (@sandbox raw),
- * onde precisa estar para interceptar o player.
+ * Versão para celular: o Firefox para Android não inicia downloads sem um toque
+ * do usuário, então o arquivo pronto aparece como um botão "Baixar". O link abre
+ * em outra aba e é marcado como binário, para o navegador salvar em vez de tocar.
  *
  * Para dar para juntar sem FFmpeg, o script esconde do player os codecs que não
  * cabem em MP4 (VP9 e Opus). Assim vídeo e áudio chegam como MP4 fragmentado.
@@ -578,12 +575,8 @@ if (typeof window === 'undefined') {
 
 function acervoTubeMain(Core) {
   'use strict';
-  // Com @grant, `window` pode ser um proxy do Tampermonkey: os ganchos vão na janela real.
-  const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-  // Num content script do Firefox (exportFunction existe) os ganchos não alcançariam o player.
-  const pageWorld = typeof exportFunction !== 'function' || W === window;
-  if (W.__acervoTube) return;
-  W.__acervoTube = true;
+  if (window.__acervoTube) return;
+  window.__acervoTube = true;
 
   const MODE_KEY = 'acervotube:mode';
   const MODES = {
@@ -603,17 +596,17 @@ function acervoTubeMain(Core) {
   // 1) Codecs: esconde do player o que não cabe no modo escolhido.
 
   const blocked = (t) => MODES[mode].block.some((b) => String(t || '').toLowerCase().includes(b));
-  for (const MS of [W.MediaSource, W.ManagedMediaSource].filter(Boolean)) {
+  for (const MS of [window.MediaSource, window.ManagedMediaSource].filter(Boolean)) {
     const its = MS.isTypeSupported.bind(MS);
     MS.isTypeSupported = (t) => (blocked(t) ? false : its(t));
   }
-  const canPlay = W.HTMLMediaElement.prototype.canPlayType;
-  W.HTMLMediaElement.prototype.canPlayType = function (t) {
+  const canPlay = window.HTMLMediaElement.prototype.canPlayType;
+  window.HTMLMediaElement.prototype.canPlayType = function (t) {
     return blocked(t) ? '' : canPlay.call(this, t);
   };
-  if (W.navigator.mediaCapabilities) {
-    const di = W.navigator.mediaCapabilities.decodingInfo.bind(W.navigator.mediaCapabilities);
-    W.navigator.mediaCapabilities.decodingInfo = (c) => {
+  if (window.navigator.mediaCapabilities) {
+    const di = window.navigator.mediaCapabilities.decodingInfo.bind(window.navigator.mediaCapabilities);
+    window.navigator.mediaCapabilities.decodingInfo = (c) => {
       const t = (c && ((c.video && c.video.contentType) || (c.audio && c.audio.contentType))) || '';
       return blocked(t) ? Promise.resolve({ supported: false, smooth: false, powerEfficient: false }) : di(c);
     };
@@ -630,7 +623,7 @@ function acervoTubeMain(Core) {
   const isAd = () => !!document.querySelector('.ad-showing, .ad-interrupting');
   const kindOf = (mime) => (mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : null);
 
-  for (const MS of [W.MediaSource, W.ManagedMediaSource].filter(Boolean)) {
+  for (const MS of [window.MediaSource, window.ManagedMediaSource].filter(Boolean)) {
     const add = MS.prototype.addSourceBuffer;
     MS.prototype.addSourceBuffer = function (mime) {
       const sb = add.call(this, mime);
@@ -642,8 +635,8 @@ function acervoTubeMain(Core) {
     };
   }
 
-  const append = W.SourceBuffer.prototype.appendBuffer;
-  W.SourceBuffer.prototype.appendBuffer = function (data) {
+  const append = window.SourceBuffer.prototype.appendBuffer;
+  window.SourceBuffer.prototype.appendBuffer = function (data) {
     const info = sbInfo.get(this);
     if (rec && !rec.done && info && !info.ad && !isAd()) {
       try {
@@ -741,9 +734,8 @@ function acervoTubeMain(Core) {
   }
 
   /**
-   * Arquivos da última gravação. No celular o download vai pelo GM_download do
-   * Tampermonkey (aceita Blob desde a versão 5.4); os botões do painel oferecem
-   * as alternativas. Os Blobs só são liberados na gravação seguinte.
+   * Arquivos da última gravação. Os Blobs só são liberados na gravação seguinte,
+   * para o botão "Baixar" continuar funcionando até lá.
    */
   let savedFiles = [];
 
@@ -760,33 +752,6 @@ function acervoTubeMain(Core) {
   function clearSaved() {
     for (const f of savedFiles) if (f.url) URL.revokeObjectURL(f.url);
     savedFiles = [];
-  }
-
-  const hasGmDownload = () => typeof GM_download === 'function';
-
-  function gmDownloadFrom(url, name) {
-    return new Promise((resolve, reject) => {
-      const err = (e) => reject(new Error((e && (e.error || (e.details && e.details.current))) || 'erro desconhecido'));
-      try {
-        GM_download({ url, name, saveAs: false, onload: () => resolve(), onerror: err, ontimeout: () => reject(new Error('tempo esgotado')) });
-      } catch (e) {
-        reject(e);
-      }
-    });
-  }
-
-  /** Baixa pelo Tampermonkey: primeiro o Blob; em versões antigas, a URL blob:. */
-  async function gmDownload(f) {
-    if (!hasGmDownload()) throw new Error('GM_download indisponível');
-    try {
-      await gmDownloadFrom(f.blob, f.filename);
-    } catch (first) {
-      try {
-        await gmDownloadFrom(blobUrl(f), f.filename);
-      } catch (e) {
-        throw first;
-      }
-    }
   }
 
   const extFor = (mime, kind) => (/webm/.test(mime) ? 'webm' : kind === 'audio' ? 'm4a' : 'mp4');
@@ -962,18 +927,16 @@ function acervoTubeMain(Core) {
     .row .wide { grid-column: 1 / -1; }
     button.act, .files a { display: flex; align-items: center; justify-content: center; min-height: 50px; border: 0;
       border-radius: 14px; padding: 0 14px; font-size: 15px; font-weight: 700; color: #fff; background: #ff4d4d;
-      text-decoration: none; text-align: center; touch-action: manipulation; }
+      text-decoration: none; text-align: center; touch-action: manipulation; overflow-wrap: anywhere; }
+    .files a { padding: 12px 14px; line-height: 1.3; }
     button.act.sec { background: #2a2e38; }
     button.act.ok, .files a.ok { background: #1f7a52; }
-    .files a.sec { background: #2a2e38; }
     button.act:disabled { opacity: .5; }
     .bar { height: 6px; background: #2a2e38; border-radius: 4px; overflow: hidden; margin-top: 18px; }
     .bar i { display: block; height: 100%; width: 0; background: #ff4d4d; transition: width .3s; }
     .status { margin: 10px 0 0; color: #8b90a0; min-height: 20px; white-space: pre-wrap; word-break: break-word; line-height: 1.4; }
     .status.err { color: #ff6b6b; } .status.ok { color: #3ecf8e; }
     .files { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
-    .file { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 14px; background: #1b1e26; }
-    .file p { margin: 0; font-size: 13px; color: #b6bac6; word-break: break-word; white-space: pre-wrap; }
     .note { color: #6b7080; font-size: 12px; margin: 14px 0 0; line-height: 1.45; }
   `;
 
@@ -1079,51 +1042,12 @@ function acervoTubeMain(Core) {
       location.reload();
     });
 
-    /** Bloco de um arquivo pronto, com as formas de salvar que este navegador oferece. */
-    function fileCard(f) {
-      const info = h('p', {}, f.filename);
-      const out = [info];
-      const btnAgain = h('button', { class: 'act ok' }, 'Baixar');
-      btnAgain.addEventListener('click', async () => {
-        btnAgain.disabled = true;
-        info.textContent = `${f.filename}\nBaixando…`;
-        try {
-          await gmDownload(f);
-          info.textContent = `${f.filename}\nSalvo em Downloads.`;
-        } catch (e) {
-          info.textContent = `${f.filename}\nO Tampermonkey não conseguiu baixar (${e.message}). Tente as outras opções.`;
-        } finally {
-          btnAgain.disabled = false;
-        }
-      });
-      if (hasGmDownload()) out.push(btnAgain);
-
-      let file = null;
-      try {
-        file = new File([f.blob], f.filename, { type: f.mime });
-      } catch (e) {
-        /* File indisponível */
-      }
-      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-        out.push(
-          h(
-            'button',
-            {
-              class: 'act sec',
-              onclick: () =>
-                navigator.share({ files: [file], title: f.filename }).catch((e) => {
-                  if (e && e.name !== 'AbortError') info.textContent = `${f.filename}\nErro ao compartilhar: ${e.message}`;
-                }),
-            },
-            'Compartilhar / salvar no aparelho'
-          )
-        );
-      }
-      // Último recurso: abre o arquivo em outra aba, sem tirar o usuário do YouTube.
-      out.push(h('a', { class: hasGmDownload() ? 'sec' : 'ok', href: blobUrl(f), download: f.filename, target: '_blank', rel: 'noopener' },
-        'Abrir em outra aba'));
-      return h('div', { class: 'file' }, ...out);
-    }
+    /**
+     * Botão de um arquivo pronto. Abre em outra aba: assim o navegador pergunta
+     * onde salvar e esta página, com o painel, continua aberta.
+     */
+    const downloadButton = (f) =>
+      h('a', { class: 'ok', href: blobUrl(f), download: f.filename, target: '_blank', rel: 'noopener' }, `Baixar ${f.filename}`);
 
     let wakeLock = null;
     const keepAwake = async (on) => {
@@ -1149,7 +1073,7 @@ function acervoTubeMain(Core) {
       setStatus('Recarregando o vídeo do início…');
       keepAwake(true);
       try {
-        const name = await save(kind, qualitySel.value || 'hd720', {
+        await save(kind, qualitySel.value || 'hd720', {
           progress: (ratio, bytes, q) => {
             progressPct = Math.round(ratio * 100);
             barFill.style.width = `${progressPct}%`;
@@ -1159,18 +1083,10 @@ function acervoTubeMain(Core) {
           status: (t) => setStatus(t),
         });
         barFill.style.width = '100%';
-        files.replaceChildren(...savedFiles.map(fileCard));
+        files.replaceChildren(...savedFiles.map(downloadButton));
         files.classList.remove('hidden');
         if (!isOpen()) open();
-        if (hasGmDownload()) {
-          setStatus(`Pronto: ${name}\nSalvando em Downloads…`, 'ok');
-          const results = await Promise.allSettled(savedFiles.map(gmDownload));
-          const failed = results.filter((r) => r.status === 'rejected');
-          if (!failed.length) setStatus(`Salvo em Downloads: ${name}`, 'ok');
-          else setStatus(`Pronto: ${name}\nO download automático falhou (${failed[0].reason.message}). Use os botões abaixo.`, 'err');
-        } else {
-          setStatus(`Pronto: ${name}\nToque abaixo para salvar. (Para baixar direto, instale pelo Tampermonkey e permita downloads.)`, 'ok');
-        }
+        setStatus(savedFiles.length > 1 ? `Pronto: toque nos botões abaixo para salvar os ${savedFiles.length} arquivos.` : 'Pronto: toque em Baixar para salvar.', 'ok');
       } catch (e) {
         setStatus(e.canceled ? 'Cancelado.' : `Erro: ${e.message}`, e.canceled ? '' : 'err');
         if (!e.canceled && !isOpen()) open();
@@ -1197,12 +1113,11 @@ function acervoTubeMain(Core) {
       if (on && isOpen() && id !== shownId) refresh();
       shownId = id || null;
     }
-    W.addEventListener('state-navigateend', sync);
-    W.addEventListener('yt-navigate-finish', sync);
+    window.addEventListener('state-navigateend', sync);
+    window.addEventListener('yt-navigate-finish', sync);
     document.addEventListener('fullscreenchange', sync);
     setInterval(sync, 2000);
     sync();
-    if (!pageWorld) setStatus('Aviso: o script não está rodando no contexto da página e não vai conseguir gravar. Verifique a instalação no Tampermonkey.', 'err');
     return { refresh };
   }
 
