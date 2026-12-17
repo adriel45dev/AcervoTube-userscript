@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.3.2
+// @version      0.3.3
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -690,7 +690,20 @@ function acervoTubeMain(Core) {
   // -------------------------------------------------------------------------
   // 3) Captura: recarrega do início, toca a 16x e monta os arquivos.
 
-  const player = () => document.querySelector('#movie_player');
+  /**
+   * Player do vídeo em tela. Nos Shorts o YouTube usa outro player
+   * (#shorts-player, um por Short carregado); o #movie_player fica escondido e
+   * vazio, sem título nem qualidades.
+   */
+  const player = () => {
+    if (/^\/shorts\//.test(location.pathname)) {
+      const s =
+        document.querySelector('ytd-reel-video-renderer[is-active] #shorts-player') ||
+        document.querySelector('#shorts-player');
+      if (s && s.getVideoData) return s;
+    }
+    return document.querySelector('#movie_player');
+  };
   const currentId = () => {
     const p = player();
     const d = p && p.getVideoData && p.getVideoData();
@@ -708,7 +721,10 @@ function acervoTubeMain(Core) {
     const d = p.getVideoData && p.getVideoData();
     return (d && d.title) || 'video';
   }
-  const video = () => document.querySelector('#movie_player video.html5-main-video') || document.querySelector('#movie_player video');
+  const video = () => {
+    const p = player();
+    return p && (p.querySelector('video.html5-main-video') || p.querySelector('video'));
+  };
 
   function restart(how) {
     if (++rec.restarts > MAX_RESTARTS) {
@@ -783,6 +799,7 @@ function acervoTubeMain(Core) {
 
     const wasMuted = p.isMuted();
     const wasRate = v.playbackRate;
+    const wasLoop = v.loop; // Shorts tocam em loop: sem desligar, a gravação nunca chega ao fim
     let resolveDone;
     const done = new Promise((r) => (resolveDone = r));
     rec = {
@@ -827,6 +844,7 @@ function acervoTubeMain(Core) {
         return;
       }
       vv.muted = true;
+      vv.loop = false;
       if (vv.paused && !vv.ended) vv.play().catch(() => {});
       if (vv.playbackRate !== 16) vv.playbackRate = 16;
       const d = Number.isFinite(vv.duration) ? vv.duration : 0;
@@ -859,6 +877,7 @@ function acervoTubeMain(Core) {
       const pp = player();
       if (vv) {
         vv.playbackRate = wasRate || 1;
+        vv.loop = wasLoop;
         vv.pause();
       }
       if (pp && !wasMuted) pp.unMute();
@@ -924,8 +943,8 @@ function acervoTubeMain(Core) {
     .fab:hover { background: #ff6b6b; }
     .fab svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
     .fab .lbl { max-width: 0; overflow: hidden; white-space: nowrap; transition: max-width .2s, margin .2s; }
-    .fab:hover .lbl, .fab.open .lbl, .fab.busy .lbl { max-width: 90px; margin-left: 8px; }
-    .panel { position: fixed; right: 52px; top: 50%; transform: translateY(-50%); z-index: 2147483000; width: 340px;
+    .fab:hover .lbl, .fab.busy .lbl { max-width: 90px; margin-left: 8px; }
+    .panel { position: fixed; right: 52px; top: 50%; transform: translateY(-50%); z-index: 2147483001; width: 340px;
       max-height: calc(100vh - 32px); overflow-y: auto; background: #16181e; color: #e8e9ed;
       border: 1px solid #2a2e38; border-radius: 14px; padding: 16px; box-shadow: 0 16px 40px rgba(0,0,0,.5); font-size: 13px; }
     .hidden { display: none !important; }
