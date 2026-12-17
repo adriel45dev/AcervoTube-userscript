@@ -42,6 +42,19 @@ fica pronto em cerca de 20 segundos. Mantenha a aba aberta até terminar.
 
 "Só o áudio" gera um `.m4a` (AAC).
 
+### Playlists
+
+Abra um vídeo de uma playlist (endereço com `&list=`). O painel mostra a seção **Playlist** com o
+número de vídeos e os botões **Salvar playlist** e **Playlist só áudio**. Os vídeos são gravados um
+por vez, no formato e na qualidade escolhidos:
+
+- **No computador**, cada vídeo é baixado assim que fica pronto. Na primeira vez o navegador pode
+  pedir permissão para baixar vários arquivos deste site.
+- **No celular**, depois de cada vídeo aparece o botão **Baixar e continuar**: o toque salva o
+  arquivo e passa para o próximo.
+
+Vídeos privados ou indisponíveis são pulados e listados no fim. **Cancelar** interrompe a playlist.
+
 ## Como funciona
 
 1. **Interceptação:** o player do YouTube entrega vídeo e áudio ao navegador em pedaços, por

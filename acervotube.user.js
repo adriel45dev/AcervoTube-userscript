@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.3.3
+// @version      0.4.0
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -789,13 +789,30 @@ function acervoTubeMain(Core) {
 
   const extFor = (mime, kind) => (/webm/.test(mime) ? 'webm' : kind === 'audio' ? 'm4a' : 'mp4');
 
-  async function capture({ needVideo, quality, onProgress }) {
+  /** Título do vídeo `id`, se o player já estiver com ele carregado. */
+  function titleFor(p, id) {
+    try {
+      const r = p.getPlayerResponse && p.getPlayerResponse();
+      if (r && r.videoDetails && r.videoDetails.videoId === id && r.videoDetails.title) return r.videoDetails.title;
+    } catch (e) {
+      /* ignora */
+    }
+    const d = p.getVideoData && p.getVideoData();
+    return d && d.video_id === id && d.title ? d.title : null;
+  }
+
+  /**
+   * Grava um vídeo. Sem `videoId`, o vídeo em tela; com `videoId` (playlist),
+   * carrega esse vídeo no mesmo player antes de gravar.
+   */
+  async function capture({ needVideo, quality, onProgress, videoId }) {
     const p = player();
     const v = video();
     if (!p || !v || !p.getVideoData) throw new Error('Player não encontrado. Abra um vídeo.');
     const data = p.getVideoData();
-    if (!data || !data.video_id) throw new Error('Vídeo não identificado.');
-    if (p.getVideoData().isLive) throw new Error('Transmissões ao vivo não são suportadas.');
+    const targetId = videoId || (data && data.video_id);
+    if (!targetId) throw new Error('Vídeo não identificado.');
+    if (!videoId && data.isLive) throw new Error('Transmissões ao vivo não são suportadas.');
 
     const wasMuted = p.isMuted();
     const wasRate = v.playbackRate;
@@ -803,8 +820,9 @@ function acervoTubeMain(Core) {
     let resolveDone;
     const done = new Promise((r) => (resolveDone = r));
     rec = {
-      videoId: data.video_id,
-      title: originalTitle(p),
+      videoId: targetId,
+      title: videoId ? null : originalTitle(p),
+      started: false,
       needVideo,
       gen: null,
       tracks: {},
@@ -823,7 +841,7 @@ function acervoTubeMain(Core) {
     }
     p.mute();
     // Recarregar garante que o player busque tudo de novo, desde o segundo zero.
-    p.loadVideoById({ videoId: data.video_id, startSeconds: 0 });
+    p.loadVideoById({ videoId: targetId, startSeconds: 0 });
 
     let lastT = -1;
     let lastMove = Date.now();
@@ -843,11 +861,25 @@ function acervoTubeMain(Core) {
         lastMove = Date.now();
         return;
       }
+      // Até o player trocar para o vídeo pedido, o elemento <video> ainda mostra o anterior.
+      const nowId = pp.getVideoData && pp.getVideoData().video_id;
+      if (nowId !== rec.videoId) {
+        if (Date.now() - lastMove > STALL_MS) fail(new Error('O vídeo não carregou (privado ou indisponível?).'));
+        return;
+      }
+      if (!rec.title) rec.title = titleFor(pp, rec.videoId);
       vv.muted = true;
       vv.loop = false;
       if (vv.paused && !vv.ended) vv.play().catch(() => {});
       if (vv.playbackRate !== 16) vv.playbackRate = 16;
       const d = Number.isFinite(vv.duration) ? vv.duration : 0;
+      if (!rec.started) {
+        // Só conta o fim depois que o vídeo pedido começou: o player abriu a mídia
+        // nova (rec.gen) ou o vídeo aparece tocando antes do fim. Sem isso, o fim
+        // do vídeo anterior encerraria a gravação na hora.
+        if (rec.gen === null && (vv.ended || !d || vv.currentTime > d - 1)) return;
+        rec.started = true;
+      }
       if (vv.currentTime > lastT + 0.01) {
         lastT = vv.currentTime;
         lastMove = Date.now();
@@ -885,12 +917,16 @@ function acervoTubeMain(Core) {
     const r = rec;
     rec = null;
     if (r.error) throw r.error;
+    if (!r.title) {
+      const pl = player();
+      r.title = (pl && titleFor(pl, r.videoId)) || r.videoId;
+    }
     return r;
   }
 
-  async function save(kind, quality, ui) {
+  async function save(kind, quality, ui, videoId) {
     const needVideo = kind === 'video';
-    const r = await capture({ needVideo, quality, onProgress: ui.progress });
+    const r = await capture({ needVideo, quality, onProgress: ui.progress, videoId });
     ui.status('Montando o arquivo…');
     await new Promise((res) => setTimeout(res, 50)); // deixa a interface atualizar
     const base = sanitize(r.title);
@@ -917,6 +953,77 @@ function acervoTubeMain(Core) {
     saveBlob(audioBytes, audio.mime.split(';')[0], aName);
     return `${vName} + ${aName}`;
   }
+
+  // -------------------------------------------------------------------------
+  // Playlist: grava os vídeos um a um no mesmo player.
+
+  /** IDs dos vídeos da playlist aberta (URL com ?list=), na ordem da lista. */
+  function playlistIds() {
+    if (!new URLSearchParams(location.search).get('list')) return [];
+    const p = player();
+    let ids = [];
+    try {
+      ids = (p && p.getPlaylist && p.getPlaylist()) || [];
+    } catch (e) {
+      /* API ausente */
+    }
+    if (!ids.length) {
+      // Reserva: os links do painel da playlist ao lado do vídeo.
+      ids = [...document.querySelectorAll('ytd-playlist-panel-video-renderer a[href*="watch"], ytm-playlist-panel-video-renderer a[href*="watch"]')].map((a) => {
+        try {
+          return new URL(a.href, location.href).searchParams.get('v');
+        } catch (e) {
+          return null;
+        }
+      });
+    }
+    return [...new Set(ids.filter(Boolean))];
+  }
+
+  // Cancelamento que vale também entre um vídeo e outro da playlist.
+  let stopRequested = false;
+  let waiter = null; // espera pelo toque em "Baixar e continuar" (celular)
+  const canceledError = () => Object.assign(new Error('Cancelado.'), { canceled: true });
+  function cancelAll() {
+    stopRequested = true;
+    if (rec && rec.cancel) rec.cancel();
+    if (waiter) waiter.reject(canceledError());
+  }
+
+  /** Libera da memória os arquivos já entregues ao navegador. */
+  function releaseSaved() {
+    const old = savedFiles;
+    savedFiles = [];
+    setTimeout(() => old.forEach((f) => f.url && URL.revokeObjectURL(f.url)), 60000);
+  }
+
+  /**
+   * Grava a playlist. hooks: progress(i, n, ratio, bytes, q), status(texto),
+   * afterItem(i, n) → Promise (entrega os arquivos antes do próximo vídeo).
+   */
+  async function savePlaylist(kind, quality, ids, hooks) {
+    stopRequested = false;
+    const ok = [];
+    const failed = [];
+    for (let i = 0; i < ids.length; i++) {
+      if (stopRequested) throw canceledError();
+      clearSaved();
+      try {
+        const name = await save(kind, quality, { progress: (r, b, q) => hooks.progress(i, ids.length, r, b, q), status: hooks.status }, ids[i]);
+        ok.push(name);
+      } catch (e) {
+        if (e.canceled || stopRequested) throw canceledError();
+        failed.push({ id: ids[i], error: e.message });
+        continue;
+      }
+      await hooks.afterItem(i, ids.length);
+    }
+    return { ok, failed };
+  }
+
+  const playlistSummary = ({ ok, failed }, n) =>
+    `Playlist concluída: ${ok.length} de ${n} salvos.` +
+    (failed.length ? `\nFalharam ${failed.length}: ${failed.map((f) => f.id).join(', ')} (${failed[0].error})` : '');
 
   // -------------------------------------------------------------------------
   // 4) Interface (Shadow DOM: isolada do CSS do YouTube; só APIs de DOM, sem innerHTML).
@@ -982,6 +1089,10 @@ function acervoTubeMain(Core) {
     const btnVideo = h('button', { class: 'act' }, 'Salvar vídeo');
     const btnAudio = h('button', { class: 'act sec' }, 'Só o áudio');
     const btnCancel = h('button', { class: 'act sec hidden' }, 'Cancelar');
+    const plInfo = h('span');
+    const btnPlVideo = h('button', { class: 'act' }, 'Salvar playlist');
+    const btnPlAudio = h('button', { class: 'act sec' }, 'Playlist só áudio');
+    const plBox = h('div', { class: 'hidden' }, h('label', {}, 'Playlist: ', plInfo), h('div', { class: 'row pl' }, btnPlVideo, btnPlAudio));
     const barFill = h('i');
     const status = h('p', { class: 'status' });
     const files = h('div', { class: 'files hidden' });
@@ -996,6 +1107,7 @@ function acervoTubeMain(Core) {
       h('label', {}, 'Qualidade'),
       qualitySel,
       h('div', { class: 'row' }, btnVideo, btnAudio, btnCancel),
+      plBox,
       h('div', { class: 'bar' }, barFill),
       status,
       files,
@@ -1018,6 +1130,8 @@ function acervoTubeMain(Core) {
       busy = b;
       btnVideo.disabled = b;
       btnAudio.disabled = b;
+      btnPlVideo.disabled = b;
+      btnPlAudio.disabled = b;
       modeSel.disabled = b;
       qualitySel.disabled = b;
       btnCancel.classList.toggle('hidden', !b);
@@ -1043,6 +1157,9 @@ function acervoTubeMain(Core) {
       const p = player();
       title.textContent = p ? originalTitle(p) : '—';
       if (busy) return;
+      const ids = playlistIds();
+      plInfo.textContent = `${ids.length} vídeos`;
+      plBox.classList.toggle('hidden', ids.length < 2);
       const levels = (p && p.getAvailableQualityLevels && p.getAvailableQualityLevels()) || [];
       const current = qualitySel.value;
       const opts = levels.filter((l) => QUALITY_NAMES[l]);
@@ -1118,9 +1235,40 @@ Se o download não começou, use os botões abaixo.`, 'ok');
       return out;
     }
 
+    const runPlaylist = async (kind) => {
+      const ids = playlistIds();
+      if (ids.length < 2) return;
+      if (!qualitySel.value && kind === 'video') refresh();
+      clearResult();
+      resultId = currentId();
+      setBusy(true);
+      try {
+        const res = await savePlaylist(kind, qualitySel.value || 'hd1080', ids, {
+          progress: (i, n, ratio, bytes, q) => {
+            const pct = Math.round(((i + ratio) / n) * 100);
+            barFill.style.width = `${pct}%`;
+            setFabProgress(pct);
+            setStatus(`Vídeo ${i + 1} de ${n} · gravando ${Math.round(ratio * 100)}% · ${(bytes / 1048576).toFixed(1)} MB${q && kind === 'video' ? ` · ${QUALITY_NAMES[q] || q}` : ''}`);
+          },
+          status: (t) => setStatus(t),
+          // O download de cada vídeo já começou sozinho; libera a memória antes do próximo.
+          afterItem: async () => releaseSaved(),
+        });
+        barFill.style.width = '100%';
+        setStatus(`${playlistSummary(res, ids.length)}\nSe o navegador pedir, permita downloads múltiplos para este site.`, res.failed.length ? 'err' : 'ok');
+      } catch (e) {
+        setStatus(e.canceled ? 'Playlist cancelada.' : `Erro: ${e.message}`, e.canceled ? '' : 'err');
+      } finally {
+        resultId = null; // o resumo da playlist não pertence a um vídeo: fica até a próxima gravação
+        setBusy(false);
+      }
+    };
+
     btnVideo.addEventListener('click', () => run('video'));
     btnAudio.addEventListener('click', () => run('audio'));
-    btnCancel.addEventListener('click', () => rec && rec.cancel && rec.cancel());
+    btnPlVideo.addEventListener('click', () => runPlaylist('video'));
+    btnPlAudio.addEventListener('click', () => runPlaylist('audio'));
+    btnCancel.addEventListener('click', cancelAll);
 
     // Em tela cheia a aba some, para não cobrir o vídeo.
     const visible = () => /^\/(watch|shorts\/)/.test(location.pathname) && !document.fullscreenElement;
@@ -1199,6 +1347,10 @@ Se o download não começou, use os botões abaixo.`, 'ok');
     const btnVideo = h('button', { class: 'act' }, 'Salvar vídeo');
     const btnAudio = h('button', { class: 'act sec' }, 'Só o áudio');
     const btnCancel = h('button', { class: 'act sec wide hidden' }, 'Cancelar');
+    const plInfo = h('span');
+    const btnPlVideo = h('button', { class: 'act' }, 'Salvar playlist');
+    const btnPlAudio = h('button', { class: 'act sec' }, 'Playlist só áudio');
+    const plBox = h('div', { class: 'hidden' }, h('label', {}, 'Playlist: ', plInfo), h('div', { class: 'row pl' }, btnPlVideo, btnPlAudio));
     const btnClose = h('button', { class: 'close', 'aria-label': 'Fechar' }, '×');
     const barFill = h('i');
     const status = h('p', { class: 'status' });
@@ -1215,6 +1367,7 @@ Se o download não começou, use os botões abaixo.`, 'ok');
       h('label', {}, 'Qualidade'),
       qualitySel,
       h('div', { class: 'row' }, btnVideo, btnAudio, btnCancel),
+      plBox,
       h('div', { class: 'bar' }, barFill),
       status,
       files,
@@ -1243,6 +1396,8 @@ Se o download não começou, use os botões abaixo.`, 'ok');
       busy = b;
       btnVideo.disabled = b;
       btnAudio.disabled = b;
+      btnPlVideo.disabled = b;
+      btnPlAudio.disabled = b;
       modeSel.disabled = b;
       qualitySel.disabled = b;
       btnCancel.classList.toggle('hidden', !b);
@@ -1270,6 +1425,9 @@ Se o download não começou, use os botões abaixo.`, 'ok');
       const d = p && p.getVideoData && p.getVideoData();
       shownId = (d && d.video_id) || null;
       if (busy) return;
+      const ids = playlistIds();
+      plInfo.textContent = `${ids.length} vídeos`;
+      plBox.classList.toggle('hidden', ids.length < 2);
       const levels = (p && p.getAvailableQualityLevels && p.getAvailableQualityLevels()) || [];
       const current = qualitySel.value;
       const opts = levels.filter((l) => QUALITY_NAMES[l]);
@@ -1351,9 +1509,75 @@ Se o download não começou, use os botões abaixo.`, 'ok');
         keepAwake(false);
       }
     };
+    /**
+     * Celular: o navegador só baixa com um toque, então cada vídeo pronto vira
+     * um botão "Baixar e continuar"; o toque salva e passa para o próximo.
+     */
+    const waitForTap = (i, n) =>
+      new Promise((resolve, reject) => {
+        const last = i === n - 1;
+        files.replaceChildren(
+          ...savedFiles.map((f, k) => {
+            const a = downloadButton(f);
+            a.textContent = `Baixar ${f.filename}${last || k < savedFiles.length - 1 ? '' : ' e continuar'}`;
+            if (k === savedFiles.length - 1) {
+              a.addEventListener('click', () => {
+                waiter = null;
+                setTimeout(resolve, 300); // deixa o download começar antes de gravar o próximo
+              });
+            }
+            return a;
+          })
+        );
+        files.classList.remove('hidden');
+        if (!isOpen()) open();
+        setStatus(`Vídeo ${i + 1} de ${n} pronto. Toque abaixo para salvar${last ? '.' : ' e seguir para o próximo.'}`, 'ok');
+        waiter = { reject };
+      });
+
+    const runPlaylist = async (kind) => {
+      const ids = playlistIds();
+      if (ids.length < 2) return;
+      if (!qualitySel.value && kind === 'video') refresh();
+      clearResult();
+      resultId = currentId();
+      setBusy(true);
+      progressPct = 0;
+      keepAwake(true);
+      try {
+        const res = await savePlaylist(kind, qualitySel.value || 'hd720', ids, {
+          progress: (i, n, ratio, bytes, q) => {
+            progressPct = Math.round(((i + ratio) / n) * 100);
+            barFill.style.width = `${progressPct}%`;
+            updateFab();
+            files.classList.add('hidden');
+            setStatus(`Vídeo ${i + 1} de ${n} · gravando ${Math.round(ratio * 100)}% · ${(bytes / 1048576).toFixed(1)} MB${q && kind === 'video' ? ` · ${QUALITY_NAMES[q] || q}` : ''}`);
+          },
+          status: (t) => setStatus(t),
+          afterItem: async (i, n) => {
+            await waitForTap(i, n);
+            releaseSaved();
+          },
+        });
+        barFill.style.width = '100%';
+        files.replaceChildren();
+        files.classList.add('hidden');
+        setStatus(playlistSummary(res, ids.length), res.failed.length ? 'err' : 'ok');
+      } catch (e) {
+        setStatus(e.canceled ? 'Playlist cancelada.' : `Erro: ${e.message}`, e.canceled ? '' : 'err');
+      } finally {
+        waiter = null;
+        resultId = null; // o resumo da playlist não pertence a um vídeo: fica até a próxima gravação
+        setBusy(false);
+        keepAwake(false);
+      }
+    };
+
     btnVideo.addEventListener('click', () => run('video'));
     btnAudio.addEventListener('click', () => run('audio'));
-    btnCancel.addEventListener('click', () => rec && rec.cancel && rec.cancel());
+    btnPlVideo.addEventListener('click', () => runPlaylist('video'));
+    btnPlAudio.addEventListener('click', () => runPlaylist('audio'));
+    btnCancel.addEventListener('click', cancelAll);
 
     const visible = () => /^\/(watch|shorts\/)/.test(location.pathname) && !document.fullscreenElement;
     // Só recarrega a lista de qualidades quando o vídeo muda: refazê-la a cada
