@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.3.1
+// @version      0.3.2
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -916,12 +916,17 @@ function acervoTubeMain(Core) {
   const CSS = `
     :host { all: initial; }
     * { box-sizing: border-box; font-family: "Roboto", "Segoe UI", system-ui, sans-serif; }
-    .fab { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; display: flex; align-items: center; gap: 8px;
-      background: #ff4d4d; color: #fff; border: 0; border-radius: 999px; padding: 10px 16px; font-size: 14px; font-weight: 600;
-      cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+    /* Aba recolhida na borda direita: fica fora dos controles do player e das informações do vídeo. */
+    .fab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 2147483000; display: flex; align-items: center;
+      background: #ff4d4d; color: #fff; border: 0; border-radius: 12px 0 0 12px; padding: 10px 9px 10px 11px; font-size: 14px;
+      font-weight: 600; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.35); opacity: .8; transition: opacity .15s, background .15s; }
+    .fab:hover, .fab.open, .fab.busy { opacity: 1; }
     .fab:hover { background: #ff6b6b; }
-    .fab svg { width: 18px; height: 18px; fill: currentColor; }
-    .panel { position: fixed; right: 20px; bottom: 74px; z-index: 2147483000; width: 340px; background: #16181e; color: #e8e9ed;
+    .fab svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
+    .fab .lbl { max-width: 0; overflow: hidden; white-space: nowrap; transition: max-width .2s, margin .2s; }
+    .fab:hover .lbl, .fab.open .lbl, .fab.busy .lbl { max-width: 90px; margin-left: 8px; }
+    .panel { position: fixed; right: 52px; top: 50%; transform: translateY(-50%); z-index: 2147483000; width: 340px;
+      max-height: calc(100vh - 32px); overflow-y: auto; background: #16181e; color: #e8e9ed;
       border: 1px solid #2a2e38; border-radius: 14px; padding: 16px; box-shadow: 0 16px 40px rgba(0,0,0,.5); font-size: 13px; }
     .hidden { display: none !important; }
     h3 { margin: 0 0 2px; font-size: 15px; } h3 b { color: #ff4d4d; }
@@ -951,12 +956,8 @@ function acervoTubeMain(Core) {
     const style = document.createElement('style');
     style.textContent = CSS;
 
-    const fab = h(
-      'button',
-      { class: 'fab', title: 'AcervoTube: salvar este vídeo' },
-      svgDownload(),
-      'Salvar'
-    );
+    const fabLabel = h('span', { class: 'lbl' }, 'Salvar');
+    const fab = h('button', { class: 'fab', title: 'AcervoTube: salvar este vídeo' }, svgDownload(), fabLabel);
     const modeSel = h('select', {}, ...Object.entries(MODES).map(([k, m]) => h('option', { value: k, selected: k === mode }, m.label)));
     const qualitySel = h('select');
     const btnVideo = h('button', { class: 'act' }, 'Salvar vídeo');
@@ -989,6 +990,11 @@ function acervoTubeMain(Core) {
       status.textContent = text;
       status.className = `status ${cls}`;
     };
+    // Durante a gravação a aba fica aberta mostrando a porcentagem.
+    const setFabProgress = (pct) => {
+      fabLabel.textContent = busy ? `${pct}%` : 'Salvar';
+      fab.classList.toggle('busy', busy);
+    };
     const setBusy = (b) => {
       busy = b;
       btnVideo.disabled = b;
@@ -996,6 +1002,7 @@ function acervoTubeMain(Core) {
       modeSel.disabled = b;
       qualitySel.disabled = b;
       btnCancel.classList.toggle('hidden', !b);
+      setFabProgress(0);
     };
 
 
@@ -1027,6 +1034,7 @@ function acervoTubeMain(Core) {
 
     fab.addEventListener('click', () => {
       panel.classList.toggle('hidden');
+      fab.classList.toggle('open', !panel.classList.contains('hidden'));
       if (!panel.classList.contains('hidden')) refresh();
     });
     modeSel.addEventListener('change', () => {
@@ -1045,6 +1053,7 @@ function acervoTubeMain(Core) {
         const name = await save(kind, qualitySel.value || 'hd1080', {
           progress: (ratio, bytes, q) => {
             barFill.style.width = `${Math.round(ratio * 100)}%`;
+            setFabProgress(Math.round(ratio * 100));
             setStatus(`Gravando ${Math.round(ratio * 100)}% · ${(bytes / 1048576).toFixed(1)} MB${q && kind === 'video' ? ` · ${QUALITY_NAMES[q] || q}` : ''}`);
           },
           status: (t) => setStatus(t),
@@ -1094,7 +1103,8 @@ Se o download não começou, use os botões abaixo.`, 'ok');
     btnAudio.addEventListener('click', () => run('audio'));
     btnCancel.addEventListener('click', () => rec && rec.cancel && rec.cancel());
 
-    const visible = () => /^\/(watch|shorts\/)/.test(location.pathname);
+    // Em tela cheia a aba some, para não cobrir o vídeo.
+    const visible = () => /^\/(watch|shorts\/)/.test(location.pathname) && !document.fullscreenElement;
     const sync = () => {
       const on = visible();
       host.style.display = on ? '' : 'none';
@@ -1102,6 +1112,7 @@ Se o download não começou, use os botões abaixo.`, 'ok');
       if (on && !panel.classList.contains('hidden')) refresh();
     };
     window.addEventListener('yt-navigate-finish', sync);
+    document.addEventListener('fullscreenchange', sync);
     setInterval(sync, 2000);
     sync();
     return { refresh };
