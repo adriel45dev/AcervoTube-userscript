@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AcervoTube — salvar vídeos do YouTube
 // @namespace    https://github.com/adriel45dev/AcervoTube-userscript
-// @version      0.3.0
+// @version      0.3.1
 // @description  Salva vídeos e áudios do YouTube gravando os dados que o próprio player recebe. Sem serviços externos.
 // @author       adriel45dev
 // @homepageURL  https://github.com/adriel45dev/AcervoTube-userscript
@@ -691,6 +691,11 @@ function acervoTubeMain(Core) {
   // 3) Captura: recarrega do início, toca a 16x e monta os arquivos.
 
   const player = () => document.querySelector('#movie_player');
+  const currentId = () => {
+    const p = player();
+    const d = p && p.getVideoData && p.getVideoData();
+    return (d && d.video_id) || null;
+  };
 
   /** Título original: getVideoData() passa a devolver a tradução automática depois de recarregar. */
   function originalTitle(p) {
@@ -993,6 +998,21 @@ function acervoTubeMain(Core) {
       btnCancel.classList.toggle('hidden', !b);
     };
 
+
+    // Resultado (status, barra, botões) pertence ao vídeo gravado: some ao trocar de vídeo.
+    let resultId = null;
+    const clearResult = () => {
+      resultId = null;
+      clearSaved();
+      files.replaceChildren();
+      files.classList.add('hidden');
+      barFill.style.width = '0%';
+      setStatus('');
+    };
+    const clearIfOtherVideo = () => {
+      if (!busy && resultId && currentId() !== resultId) clearResult();
+    };
+
     const refresh = () => {
       const p = player();
       title.textContent = p ? originalTitle(p) : '—';
@@ -1017,11 +1037,9 @@ function acervoTubeMain(Core) {
 
     const run = async (kind) => {
       if (!qualitySel.value && kind === 'video') refresh();
+      clearResult();
+      resultId = currentId();
       setBusy(true);
-      clearSaved();
-      files.replaceChildren();
-      files.classList.add('hidden');
-      barFill.style.width = '0%';
       setStatus('Recarregando o vídeo do início…');
       try {
         const name = await save(kind, qualitySel.value || 'hd1080', {
@@ -1080,6 +1098,7 @@ Se o download não começou, use os botões abaixo.`, 'ok');
     const sync = () => {
       const on = visible();
       host.style.display = on ? '' : 'none';
+      clearIfOtherVideo();
       if (on && !panel.classList.contains('hidden')) refresh();
     };
     window.addEventListener('yt-navigate-finish', sync);
@@ -1200,6 +1219,21 @@ Se o download não começou, use os botões abaixo.`, 'ok');
       updateFab();
     };
 
+
+    // Resultado (status, barra, botões) pertence ao vídeo gravado: some ao trocar de vídeo.
+    let resultId = null;
+    const clearResult = () => {
+      resultId = null;
+      clearSaved();
+      files.replaceChildren();
+      files.classList.add('hidden');
+      barFill.style.width = '0%';
+      setStatus('');
+    };
+    const clearIfOtherVideo = () => {
+      if (!busy && resultId && currentId() !== resultId) clearResult();
+    };
+
     const refresh = () => {
       const p = player();
       title.textContent = p && p.getVideoData ? originalTitle(p) : '—';
@@ -1258,11 +1292,9 @@ Se o download não começou, use os botões abaixo.`, 'ok');
 
     const run = async (kind) => {
       if (!qualitySel.value && kind === 'video') refresh();
+      clearResult();
+      resultId = currentId();
       setBusy(true);
-      clearSaved();
-      files.replaceChildren();
-      files.classList.add('hidden');
-      barFill.style.width = '0%';
       progressPct = 0;
       setStatus('Recarregando o vídeo do início…');
       keepAwake(true);
@@ -1300,6 +1332,7 @@ Se o download não começou, use os botões abaixo.`, 'ok');
     function sync() {
       const on = visible() || busy;
       host.style.display = on ? '' : 'none';
+      clearIfOtherVideo();
       fab.classList.toggle('hidden', isOpen());
       const p = player();
       const d = p && p.getVideoData && p.getVideoData();
